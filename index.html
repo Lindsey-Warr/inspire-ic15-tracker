@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inspire IC1.5 Tracker</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #0f1115;
+      color: #f5f5f7;
+      margin: 0;
+      padding: 20px;
+      text-align: center;
+    }
+    .wrap { max-width: 440px; margin: 0 auto; }
+    button {
+      background: #0a84ff;
+      color: #fff;
+      border: none;
+      padding: 14px 18px;
+      font-size: 16px;
+      font-weight: 600;
+      border-radius: 12px;
+      cursor: pointer;
+    }
+    button.secondary { background: #2c2c2e; }
+    .top-actions { display: flex; gap: 10px; margin-bottom: 16px; }
+    .top-actions button:first-child { flex: 1; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .card {
+      background: #1c1c1e;
+      border: 1px solid #2c2c2e;
+      border-radius: 14px;
+      padding: 18px 12px;
+    }
+    .label {
+      font-size: 12px;
+      color: #98989f;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+    .value {
+      font-size: 34px;
+      font-weight: 700;
+      margin-top: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+    .status {
+      margin-top: 14px;
+      font-size: 13px;
+      color: #a1a1a6;
+    }
+    .raw {
+      margin-top: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #636366;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top-actions">
+      <button id="connectBtn">Connect IC1.5</button>
+      <button id="pauseBtn" class="secondary">Pause</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+    </div>
+
+    <div class="grid">
+      <div class="card"><div class="label">Cadence (RPM)</div><div class="value" id="rpm">0</div></div>
+      <div class="card"><div class="label">Resistance</div><div class="value" id="res">0</div></div>
+      <div class="card"><div class="label">Speed (MPH)</div><div class="value" id="speed">0.0</div></div>
+      <div class="card"><div class="label">Distance (MI)</div><div class="value" id="dist">0.00</div></div>
+      <div class="card"><div class="label">Est. Watts</div><div class="value" id="watts">0</div></div>
+      <div class="card"><div class="label">Elapsed</div><div class="value" id="time">00:00</div></div>
+    </div>
+
+    <div class="status" id="status">Make sure nRF Connect is disconnected first.</div>
+    <div class="raw" id="rawHex">Raw packet: --</div>
+  </div>
+
+  <script>
+    const SERVICE_UUID = '7ee7e1fa-6fd8-4cbd-b648-a2cdcfa4e7f4';
+    const CHAR_UUID    = '7ee72ad1-6fd8-4cbd-b648-a2cdcfa4e7f4';
+
+    let paused = false;
+    let distanceMiles = 0;
+    let elapsedMs = 0;
+    let lastTick = null;
+
+    const el = (id) => document.getElementById(id);
+
+    async function requestKeepAwake() {
+      try {
+        if ('wakeLock' in navigator) {
+          await navigator.wakeLock.request('screen');
+        }
+      } catch (_) {}
+    }
+
+    el('pauseBtn').addEventListener('click', () => {
+      paused = !paused;
+      lastTick = Date.now();
+      el('pauseBtn').innerText = paused ? 'Resume' : 'Pause';
+    });
+
+    el('resetBtn').addEventListener('click', () => {
+      distanceMiles = 0;
+      elapsedMs = 0;
+      lastTick = Date.now();
+      el('dist').innerText = '0.00';
+      el('time').innerText = '00:00';
+    });
+
+    el('connectBtn').addEventListener('click', async () => {
+      try {
+        if (!navigator.bluetooth) {
+          el('status').innerText = 'Web Bluetooth not supported here. Open this page in Bluefy.';
+          return;
+        }
+        el('status').innerText = 'Scanning for IC157371...';
+        const device = await navigator.bluetooth.requestDevice({
+          filters: [{ services: [SERVICE_UUID] }]
+        });
+        el('status').innerText = `Connecting to ${device.name || 'IC157371'}...`;
+
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(SERVICE_UUID);
+        const char = await service.getCharacteristic(CHAR_UUID);
+
+        await char.startNotifications();
+        await requestKeepAwake();
+        lastTick = Date.now();
+        el('connectBtn').innerText = 'Connected';
+        el('status').innerText = 'Pedal or turn the resistance knob to see live updates.';
+
+        char.addEventListener('characteristicvaluechanged', (event) => {
+          const view = event.target.value;
+          const hex = [];
+          for (let i = 0; i < view.byteLength; i++) {
+            hex.push(view.getUint8(i).toString(16).padStart(2, '0'));
+          }
+          el('rawHex').innerText = 'Raw packet: ' + hex.join(' ');
+
+          if (view.byteLength < 7) return;
+
+          const rpm = view.getUint16(2, false);
+          const resistance = view.getUint8(6);
+
+          // Placeholder curve—we can tune this to match your bike's console/feel
+          const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
+          const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
+
+          const now = Date.now();
+          if (!paused && lastTick !== null) {
+            const dtMs = now - lastTick;
+            elapsedMs += dtMs;
+            distanceMiles += speedMph * (dtMs / 3600000);
+          }
+          lastTick = now;
+
+          const totalSec = Math.floor(elapsedMs / 1000);
+          const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+          const secs = String(totalSec % 60).padStart(2, '0');
+
+          el('rpm').innerText = rpm;
+          el('res').innerText = resistance;
+          el('speed').innerText = speedMph.toFixed(1);
+          el('dist').innerText = distanceMiles.toFixed(2);
+          el('watts').innerText = watts;
+          el('time').innerText = `${mins}:${secs}`;
+        });
+      } catch (err) {
+        el('status').innerText = 'Error: ' + err.message;
+      }
+    });
+  </script>
+</body>
+</html>
