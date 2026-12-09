@@ -260,7 +260,9 @@
         try {
           const val = await char.readValue();
           processPacketView(val);
-        } catch (_) {}
+        } catch (err) {
+          el('status').innerText = 'Read fallback error: ' + err.message;
+        }
       }, 500);
     }
 
