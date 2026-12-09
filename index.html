@@ -19,56 +19,57 @@
       background: #0a84ff;
       color: #fff;
       border: none;
-      padding: 14px 18px;
-      font-size: 16px;
+      padding: 14px 14px;
+      font-size: 15px;
       font-weight: 600;
       border-radius: 12px;
       cursor: pointer;
     }
     button.secondary { background: #2c2c2e; }
-    .top-actions { display: flex; gap: 10px; margin-bottom: 16px; }
-    .top-actions button:first-child { flex: 1; }
-    .grid {
+    button.save { background: #30d158; color: #000; }
+    .rider-bar {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 12px;
+      gap: 8px;
+      margin-bottom: 10px;
     }
+    .rider-btn {
+      background: #1c1c1e;
+      color: #98989f;
+      border: 1px solid #2c2c2e;
+      padding: 10px;
+      font-size: 14px;
+    }
+    .rider-btn.active {
+      background: #e5e5ea;
+      color: #000;
+      border-color: #e5e5ea;
+    }
+    .top-actions { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 8px; margin-bottom: 16px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .card {
       background: #1c1c1e;
       border: 1px solid #2c2c2e;
       border-radius: 14px;
       padding: 18px 12px;
     }
-    .label {
-      font-size: 12px;
-      color: #98989f;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-    }
-    .value {
-      font-size: 34px;
-      font-weight: 700;
-      margin-top: 6px;
-      font-variant-numeric: tabular-nums;
-    }
-    .status {
-      margin-top: 14px;
-      font-size: 13px;
-      color: #a1a1a6;
-    }
-    .raw {
-      margin-top: 8px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 12px;
-      color: #636366;
-    }
+    .label { font-size: 12px; color: #98989f; text-transform: uppercase; letter-spacing: 0.08em; }
+    .value { font-size: 34px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+    .status { margin-top: 14px; font-size: 13px; color: #a1a1a6; }
+    .raw { margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #636366; }
   </style>
 </head>
 <body>
   <div class="wrap">
+    <div class="rider-bar">
+      <button type="button" class="rider-btn active" data-rider="Lindsey">Lindsey</button>
+      <button type="button" class="rider-btn" data-rider="Zak">Zak</button>
+    </div>
+
     <div class="top-actions">
-      <button id="connectBtn">Connect IC1.5</button>
+      <button id="connectBtn">Connect</button>
       <button id="pauseBtn" class="secondary">Pause</button>
+      <button id="saveBtn" class="save">Save</button>
       <button id="resetBtn" class="secondary">Reset</button>
     </div>
 
@@ -81,26 +82,48 @@
       <div class="card"><div class="label">Elapsed</div><div class="value" id="time">00:00</div></div>
     </div>
 
-    <div class="status" id="status">Make sure nRF Connect is disconnected first.</div>
+    <div class="status" id="status">Select rider, then connect to IC1.5.</div>
     <div class="raw" id="rawHex">Raw packet: --</div>
   </div>
 
   <script>
     const SERVICE_UUID = '7ee7e1fa-6fd8-4cbd-b648-a2cdcfa4e7f4';
     const CHAR_UUID    = '7ee72ad1-6fd8-4cbd-b648-a2cdcfa4e7f4';
+    const SHEETS_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbwl2w-n82RsV-7TrwWdDpCWo0enGc477cxJ57VKP3cVaPauH_xqO90ZTf0sTRUDnaXp/exec';
 
+    let selectedRider = localStorage.getItem('ic15_rider') || 'Lindsey';
     let paused = false;
     let distanceMiles = 0;
     let elapsedMs = 0;
     let lastTick = null;
 
+    let activeSamples = 0;
+    let sumRpm = 0;
+    let sumRes = 0;
+    let sumWatts = 0;
+
     const el = (id) => document.getElementById(id);
+
+    function syncRiderButtons() {
+      document.querySelectorAll('.rider-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.rider === selectedRider);
+      });
+    }
+
+    document.querySelectorAll('.rider-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedRider = btn.dataset.rider;
+        localStorage.setItem('ic15_rider', selectedRider);
+        syncRiderButtons();
+        el('status').innerText = `Active rider: ${selectedRider}`;
+      });
+    });
+
+    syncRiderButtons();
 
     async function requestKeepAwake() {
       try {
-        if ('wakeLock' in navigator) {
-          await navigator.wakeLock.request('screen');
-        }
+        if ('wakeLock' in navigator) await navigator.wakeLock.request('screen');
       } catch (_) {}
     }
 
@@ -113,9 +136,62 @@
     el('resetBtn').addEventListener('click', () => {
       distanceMiles = 0;
       elapsedMs = 0;
+      activeSamples = 0;
+      sumRpm = 0;
+      sumRes = 0;
+      sumWatts = 0;
       lastTick = Date.now();
       el('dist').innerText = '0.00';
       el('time').innerText = '00:00';
+      el('status').innerText = 'Workout metrics reset.';
+    });
+
+    el('saveBtn').addEventListener('click', async () => {
+      const durationMin = +(elapsedMs / 60000).toFixed(1);
+      if (durationMin <= 0) {
+        el('status').innerText = 'Nothing to save yet—pedal first!';
+        return;
+      }
+
+      const avgRpm = activeSamples ? Math.round(sumRpm / activeSamples) : 0;
+      const avgResistance = activeSamples ? +(sumRes / activeSamples).toFixed(1) : 0;
+      const avgWatts = activeSamples ? Math.round(sumWatts / activeSamples) : 0;
+      const avgSpeedMph = durationMin > 0 ? +(distanceMiles / (durationMin / 60)).toFixed(1) : 0;
+      const calories = Math.round((avgWatts * (elapsedMs / 1000)) / 1000);
+
+      const payload = {
+        rider: selectedRider,
+        date: new Date().toLocaleString(),
+        durationMin,
+        distanceMi: +distanceMiles.toFixed(2),
+        avgSpeedMph,
+        avgRpm,
+        avgResistance,
+        avgWatts,
+        calories
+      };
+
+      const history = JSON.parse(localStorage.getItem('ic15_workouts') || '[]');
+      history.push(payload);
+      localStorage.setItem('ic15_workouts', JSON.stringify(history));
+
+      if (!SHEETS_WEBHOOK_URL.startsWith('http')) {
+        el('status').innerText = `Saved locally for ${selectedRider} (add Apps Script URL for Sheets).`;
+        return;
+      }
+
+      try {
+        el('status').innerText = `Saving ${selectedRider}'s ride to Google Sheets...`;
+        await fetch(SHEETS_WEBHOOK_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify(payload)
+        });
+        el('status').innerText = `Saved for ${selectedRider}: ${durationMin} min, ${payload.distanceMi} mi`;
+      } catch (err) {
+        el('status').innerText = 'Saved locally, but Sheets sync failed: ' + err.message;
+      }
     });
 
     el('connectBtn').addEventListener('click', async () => {
@@ -138,7 +214,7 @@
         await requestKeepAwake();
         lastTick = Date.now();
         el('connectBtn').innerText = 'Connected';
-        el('status').innerText = 'Pedal or turn the resistance knob to see live updates.';
+        el('status').innerText = `Tracking for ${selectedRider}—start pedaling!`;
 
         char.addEventListener('characteristicvaluechanged', (event) => {
           const view = event.target.value;
@@ -153,7 +229,6 @@
           const rpm = view.getUint16(2, false);
           const resistance = view.getUint8(6);
 
-          // Placeholder curve—we can tune this to match your bike's console/feel
           const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
           const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
 
@@ -162,6 +237,12 @@
             const dtMs = now - lastTick;
             elapsedMs += dtMs;
             distanceMiles += speedMph * (dtMs / 3600000);
+            if (rpm > 0) {
+              activeSamples++;
+              sumRpm += rpm;
+              sumRes += resistance;
+              sumWatts += watts;
+            }
           }
           lastTick = now;
 
