@@ -102,7 +102,22 @@
     let sumRes = 0;
     let sumWatts = 0;
 
+    let bleDevice = null;
+    let notifyChar = null;
+    let manualDisconnect = false;
+    let reconnecting = false;
+    let gotNotifyEvent = false;
+    let pollTimer = null;
+
     const el = (id) => document.getElementById(id);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
 
     function syncRiderButtons() {
       document.querySelectorAll('.rider-btn').forEach((btn) => {
@@ -175,11 +190,6 @@
       history.push(payload);
       localStorage.setItem('ic15_workouts', JSON.stringify(history));
 
-      if (!SHEETS_WEBHOOK_URL.startsWith('http')) {
-        el('status').innerText = `Saved locally for ${selectedRider} (add Apps Script URL for Sheets).`;
-        return;
-      }
-
       try {
         el('status').innerText = `Saving ${selectedRider}'s ride to Google Sheets...`;
         await fetch(SHEETS_WEBHOOK_URL, {
@@ -194,69 +204,140 @@
       }
     });
 
+    function processPacketView(view) {
+      if (!view || view.byteLength === 0) return;
+
+      const hex = [];
+      for (let i = 0; i < view.byteLength; i++) {
+        hex.push(view.getUint8(i).toString(16).padStart(2, '0').toUpperCase());
+      }
+      el('rawHex').innerText = 'Raw packet: ' + hex.join(' ');
+
+      if (view.byteLength < 7) return;
+
+      const rpm = view.getUint16(2, false);
+      const resistance = view.getUint8(6);
+
+      const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
+      const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
+
+      const now = Date.now();
+      if (!paused && lastTick !== null) {
+        const dtMs = now - lastTick;
+        elapsedMs += dtMs;
+        distanceMiles += speedMph * (dtMs / 3600000);
+        if (rpm > 0) {
+          activeSamples++;
+          sumRpm += rpm;
+          sumRes += resistance;
+          sumWatts += watts;
+        }
+      }
+      lastTick = now;
+
+      const totalSec = Math.floor(elapsedMs / 1000);
+      const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+      const secs = String(totalSec % 60).padStart(2, '0');
+
+      el('rpm').innerText = rpm;
+      el('res').innerText = resistance;
+      el('speed').innerText = speedMph.toFixed(1);
+      el('dist').innerText = distanceMiles.toFixed(2);
+      el('watts').innerText = watts;
+      el('time').innerText = `${mins}:${secs}`;
+    }
+
+    function handleTelemetryPacket(event) {
+      gotNotifyEvent = true;
+      stopPolling();
+      processPacketView(event.target.value);
+    }
+
+    function startReadFallback(char) {
+      stopPolling();
+      pollTimer = setInterval(async () => {
+        if (gotNotifyEvent || !bleDevice || !bleDevice.gatt || !bleDevice.gatt.connected) return;
+        try {
+          const val = await char.readValue();
+          processPacketView(val);
+        } catch (_) {}
+      }, 500);
+    }
+
+    async function subscribeToBike(device, isAutoReconnect = false) {
+      stopPolling();
+      gotNotifyEvent = false;
+      el('status').innerText = isAutoReconnect
+        ? `Reconnecting GATT to ${device.name || 'IC157371'}...`
+        : `Connecting GATT to ${device.name || 'IC157371'}...`;
+
+      const server = await device.gatt.connect();
+      await sleep(500);
+
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      const char = await service.getCharacteristic(CHAR_UUID);
+      await sleep(300);
+
+      if (notifyChar) {
+        notifyChar.removeEventListener('characteristicvaluechanged', handleTelemetryPacket);
+      }
+      notifyChar = char;
+      notifyChar.addEventListener('characteristicvaluechanged', handleTelemetryPacket);
+
+      await notifyChar.startNotifications();
+      await requestKeepAwake();
+      lastTick = Date.now();
+      el('connectBtn').innerText = 'Connected';
+      el('status').innerText = `Connected for ${selectedRider}—pedal steadily!`;
+
+      setTimeout(() => {
+        if (!gotNotifyEvent) {
+          el('status').innerText = 'Notifications silent—using read polling while pedaling...';
+          startReadFallback(notifyChar);
+        }
+      }, 2000);
+    }
+
+    async function attemptAutoReconnect() {
+      stopPolling();
+      if (manualDisconnect || reconnecting || !bleDevice) return;
+      reconnecting = true;
+      lastTick = null;
+      el('connectBtn').innerText = 'Reconnecting...';
+      el('status').innerText = 'Link dropped—reconnecting automatically (keep pedaling)...';
+
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        if (manualDisconnect) break;
+        try {
+          await sleep(600 * attempt);
+          await subscribeToBike(bleDevice, true);
+          reconnecting = false;
+          return;
+        } catch (_) {}
+      }
+
+      reconnecting = false;
+      el('connectBtn').innerText = 'Reconnect';
+      el('status').innerText = 'Could not auto-reconnect. Pedal and tap Reconnect.';
+    }
+
     el('connectBtn').addEventListener('click', async () => {
       try {
         if (!navigator.bluetooth) {
           el('status').innerText = 'Web Bluetooth not supported here. Open this page in Bluefy.';
           return;
         }
-        el('status').innerText = 'Scanning for IC157371...';
-        const device = await navigator.bluetooth.requestDevice({
-          filters: [{ services: [SERVICE_UUID] }]
-        });
-        el('status').innerText = `Connecting to ${device.name || 'IC157371'}...`;
-
-        const server = await device.gatt.connect();
-        const service = await server.getPrimaryService(SERVICE_UUID);
-        const char = await service.getCharacteristic(CHAR_UUID);
-
-        await char.startNotifications();
-        await requestKeepAwake();
-        lastTick = Date.now();
-        el('connectBtn').innerText = 'Connected';
-        el('status').innerText = `Tracking for ${selectedRider}—start pedaling!`;
-
-        char.addEventListener('characteristicvaluechanged', (event) => {
-          const view = event.target.value;
-          const hex = [];
-          for (let i = 0; i < view.byteLength; i++) {
-            hex.push(view.getUint8(i).toString(16).padStart(2, '0'));
-          }
-          el('rawHex').innerText = 'Raw packet: ' + hex.join(' ');
-
-          if (view.byteLength < 7) return;
-
-          const rpm = view.getUint16(2, false);
-          const resistance = view.getUint8(6);
-
-          const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
-          const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
-
-          const now = Date.now();
-          if (!paused && lastTick !== null) {
-            const dtMs = now - lastTick;
-            elapsedMs += dtMs;
-            distanceMiles += speedMph * (dtMs / 3600000);
-            if (rpm > 0) {
-              activeSamples++;
-              sumRpm += rpm;
-              sumRes += resistance;
-              sumWatts += watts;
-            }
-          }
-          lastTick = now;
-
-          const totalSec = Math.floor(elapsedMs / 1000);
-          const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
-          const secs = String(totalSec % 60).padStart(2, '0');
-
-          el('rpm').innerText = rpm;
-          el('res').innerText = resistance;
-          el('speed').innerText = speedMph.toFixed(1);
-          el('dist').innerText = distanceMiles.toFixed(2);
-          el('watts').innerText = watts;
-          el('time').innerText = `${mins}:${secs}`;
-        });
+        manualDisconnect = false;
+        if (!bleDevice) {
+          el('status').innerText = 'Scanning for IC157371...';
+          bleDevice = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [SERVICE_UUID] }]
+          });
+          bleDevice.addEventListener('gattserverdisconnected', () => {
+            attemptAutoReconnect();
+          });
+        }
+        await subscribeToBike(bleDevice, false);
       } catch (err) {
         el('status').innerText = 'Error: ' + err.message;
       }
