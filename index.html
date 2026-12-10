@@ -5,345 +5,49 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Inspire IC1.5 Tracker</title>
   <style>
-    * { box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-      background: #0f1115;
-      color: #f5f5f7;
-      margin: 0;
-      padding: 20px;
-      text-align: center;
-    }
-    .wrap { max-width: 440px; margin: 0 auto; }
-    button {
-      background: #0a84ff;
-      color: #fff;
-      border: none;
-      padding: 14px 14px;
-      font-size: 15px;
-      font-weight: 600;
-      border-radius: 12px;
-      cursor: pointer;
-    }
-    button.secondary { background: #2c2c2e; }
-    button.save { background: #30d158; color: #000; }
-    .rider-bar {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-bottom: 10px;
-    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 16px; background: #0f172a; color: #f8fafc; }
+    .container { max-width: 520px; margin: 0 auto; }
+    h1 { font-size: 1.4rem; margin: 0 0 12px; text-align: center; }
+    .rider-row { display: flex; gap: 8px; margin-bottom: 12px; }
     .rider-btn {
-      background: #1c1c1e;
-      color: #98989f;
-      border: 1px solid #2c2c2e;
-      padding: 10px;
-      font-size: 14px;
+      flex: 1; padding: 10px; border: 1px solid #334155; border-radius: 10px;
+      background: #1e293b; color: #cbd5e1; font-weight: 600; cursor: pointer;
     }
-    .rider-btn.active {
-      background: #e5e5ea;
-      color: #000;
-      border-color: #e5e5ea;
-    }
-    .top-actions { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 8px; margin-bottom: 16px; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .rider-btn.active { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 14px; }
     .card {
-      background: #1c1c1e;
-      border: 1px solid #2c2c2e;
-      border-radius: 14px;
-      padding: 18px 12px;
+      background: #1e293b; border: 1px solid #334155; border-radius: 12px;
+      padding: 14px; text-align: center;
     }
-    .label { font-size: 12px; color: #98989f; text-transform: uppercase; letter-spacing: 0.08em; }
-    .value { font-size: 34px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
-    .status { margin-top: 14px; font-size: 13px; color: #a1a1a6; }
-    .raw { margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #636366; }
+    .label { font-size: 0.75rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; }
+    .value { font-size: 1.8rem; font-weight: 700; margin-top: 4px; }
+    .controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 12px; }
+    button.action {
+      padding: 12px; border: none; border-radius: 10px; font-size: 1rem;
+      font-weight: 600; cursor: pointer; color: #fff;
+    }
+    #connectBtn { background: #16a34a; grid-column: span 2; }
+    #pauseBtn { background: #d97706; }
+    #resetBtn { background: #475569; }
+    #saveBtn { background: #2563eb; grid-column: span 2; }
+    .status-box {
+      background: #1e293b; border: 1px solid #334155; border-radius: 10px;
+      padding: 10px 12px; font-size: 0.85rem; color: #cbd5e1; line-height: 1.4;
+    }
+    #rawHex { margin-top: 6px; font-family: monospace; color: #38bdf8; word-break: break-all; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="rider-bar">
-      <button type="button" class="rider-btn active" data-rider="Lindsey">Lindsey</button>
-      <button type="button" class="rider-btn" data-rider="Zak">Zak</button>
-    </div>
+  <div class="container">
+    <h1>Inspire IC1.5 Tracker</h1>
 
-    <div class="top-actions">
-      <button id="connectBtn">Connect</button>
-      <button id="pauseBtn" class="secondary">Pause</button>
-      <button id="saveBtn" class="save">Save</button>
-      <button id="resetBtn" class="secondary">Reset</button>
+    <div class="rider-row">
+      <button class="rider-btn" data-rider="Lindsey">Lindsey</button>
+      <button class="rider-btn" data-rider="Guest">Guest</button>
     </div>
 
     <div class="grid">
-      <div class="card"><div class="label">Cadence (RPM)</div><div class="value" id="rpm">0</div></div>
-      <div class="card"><div class="label">Resistance</div><div class="value" id="res">0</div></div>
-      <div class="card"><div class="label">Speed (MPH)</div><div class="value" id="speed">0.0</div></div>
-      <div class="card"><div class="label">Distance (MI)</div><div class="value" id="dist">0.00</div></div>
-      <div class="card"><div class="label">Est. Watts</div><div class="value" id="watts">0</div></div>
-      <div class="card"><div class="label">Elapsed</div><div class="value" id="time">00:00</div></div>
-    </div>
-
-    <div class="status" id="status">Select rider, then connect to IC1.5.</div>
-    <div class="raw" id="rawHex">Raw packet: --</div>
-  </div>
-
-  <script>
-    const SERVICE_UUID = '7ee7e1fa-6fd8-4cbd-b648-a2cdcfa4e7f4';
-    const CHAR_UUID    = '7ee72ad1-6fd8-4cbd-b648-a2cdcfa4e7f4';
-    const SHEETS_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbwl2w-n82RsV-7TrwWdDpCWo0enGc477cxJ57VKP3cVaPauH_xqO90ZTf0sTRUDnaXp/exec';
-
-    let selectedRider = localStorage.getItem('ic15_rider') || 'Lindsey';
-    let paused = false;
-    let distanceMiles = 0;
-    let elapsedMs = 0;
-    let lastTick = null;
-
-    let activeSamples = 0;
-    let sumRpm = 0;
-    let sumRes = 0;
-    let sumWatts = 0;
-
-    let bleDevice = null;
-    let notifyChar = null;
-    let manualDisconnect = false;
-    let reconnecting = false;
-    let gotNotifyEvent = false;
-    let pollTimer = null;
-
-    const el = (id) => document.getElementById(id);
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-    function stopPolling() {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-    }
-
-    function syncRiderButtons() {
-      document.querySelectorAll('.rider-btn').forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.rider === selectedRider);
-      });
-    }
-
-    document.querySelectorAll('.rider-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedRider = btn.dataset.rider;
-        localStorage.setItem('ic15_rider', selectedRider);
-        syncRiderButtons();
-        el('status').innerText = `Active rider: ${selectedRider}`;
-      });
-    });
-
-    syncRiderButtons();
-
-    async function requestKeepAwake() {
-      try {
-        if ('wakeLock' in navigator) await navigator.wakeLock.request('screen');
-      } catch (_) {}
-    }
-
-    el('pauseBtn').addEventListener('click', () => {
-      paused = !paused;
-      lastTick = Date.now();
-      el('pauseBtn').innerText = paused ? 'Resume' : 'Pause';
-    });
-
-    el('resetBtn').addEventListener('click', () => {
-      distanceMiles = 0;
-      elapsedMs = 0;
-      activeSamples = 0;
-      sumRpm = 0;
-      sumRes = 0;
-      sumWatts = 0;
-      lastTick = Date.now();
-      el('dist').innerText = '0.00';
-      el('time').innerText = '00:00';
-      el('status').innerText = 'Workout metrics reset.';
-    });
-
-    el('saveBtn').addEventListener('click', async () => {
-      const durationMin = +(elapsedMs / 60000).toFixed(1);
-      if (durationMin <= 0) {
-        el('status').innerText = 'Nothing to save yet—pedal first!';
-        return;
-      }
-
-      const avgRpm = activeSamples ? Math.round(sumRpm / activeSamples) : 0;
-      const avgResistance = activeSamples ? +(sumRes / activeSamples).toFixed(1) : 0;
-      const avgWatts = activeSamples ? Math.round(sumWatts / activeSamples) : 0;
-      const avgSpeedMph = durationMin > 0 ? +(distanceMiles / (durationMin / 60)).toFixed(1) : 0;
-      const calories = Math.round((avgWatts * (elapsedMs / 1000)) / 1000);
-
-      const payload = {
-        rider: selectedRider,
-        date: new Date().toLocaleString(),
-        durationMin,
-        distanceMi: +distanceMiles.toFixed(2),
-        avgSpeedMph,
-        avgRpm,
-        avgResistance,
-        avgWatts,
-        calories
-      };
-
-      const history = JSON.parse(localStorage.getItem('ic15_workouts') || '[]');
-      history.push(payload);
-      localStorage.setItem('ic15_workouts', JSON.stringify(history));
-
-      try {
-        el('status').innerText = `Saving ${selectedRider}'s ride to Google Sheets...`;
-        await fetch(SHEETS_WEBHOOK_URL, {
-          method: 'POST',
-          mode: 'no-cors',
-          headers: { 'Content-Type': 'text/plain' },
-          body: JSON.stringify(payload)
-        });
-        el('status').innerText = `Saved for ${selectedRider}: ${durationMin} min, ${payload.distanceMi} mi`;
-      } catch (err) {
-        el('status').innerText = 'Saved locally, but Sheets sync failed: ' + err.message;
-      }
-    });
-
-    function processPacketView(view) {
-      if (!view || view.byteLength === 0) return;
-
-      const hex = [];
-      for (let i = 0; i < view.byteLength; i++) {
-        hex.push(view.getUint8(i).toString(16).padStart(2, '0').toUpperCase());
-      }
-      el('rawHex').innerText = 'Raw packet: ' + hex.join(' ');
-
-      if (view.byteLength < 7) return;
-
-      const rpm = view.getUint16(2, false);
-      const resistance = view.getUint8(6);
-
-      const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
-      const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
-
-      const now = Date.now();
-      if (!paused && lastTick !== null) {
-        const dtMs = now - lastTick;
-        elapsedMs += dtMs;
-        distanceMiles += speedMph * (dtMs / 3600000);
-        if (rpm > 0) {
-          activeSamples++;
-          sumRpm += rpm;
-          sumRes += resistance;
-          sumWatts += watts;
-        }
-      }
-      lastTick = now;
-
-      const totalSec = Math.floor(elapsedMs / 1000);
-      const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
-      const secs = String(totalSec % 60).padStart(2, '0');
-
-      el('rpm').innerText = rpm;
-      el('res').innerText = resistance;
-      el('speed').innerText = speedMph.toFixed(1);
-      el('dist').innerText = distanceMiles.toFixed(2);
-      el('watts').innerText = watts;
-      el('time').innerText = `${mins}:${secs}`;
-    }
-
-    function handleTelemetryPacket(event) {
-      gotNotifyEvent = true;
-      stopPolling();
-      processPacketView(event.target.value);
-    }
-
-    function startReadFallback(char) {
-      stopPolling();
-      pollTimer = setInterval(async () => {
-        if (gotNotifyEvent || !bleDevice || !bleDevice.gatt || !bleDevice.gatt.connected) return;
-        try {
-          const val = await char.readValue();
-          processPacketView(val);
-        } catch (err) {
-          el('status').innerText = 'Read fallback error: ' + err.message;
-        }
-      }, 500);
-    }
-
-    async function subscribeToBike(device, isAutoReconnect = false) {
-      stopPolling();
-      gotNotifyEvent = false;
-      el('status').innerText = isAutoReconnect
-        ? `Reconnecting GATT to ${device.name || 'IC157371'}...`
-        : `Connecting GATT to ${device.name || 'IC157371'}...`;
-
-      const server = await device.gatt.connect();
-      await sleep(500);
-
-      const service = await server.getPrimaryService(SERVICE_UUID);
-      const char = await service.getCharacteristic(CHAR_UUID);
-      await sleep(300);
-
-      if (notifyChar) {
-        notifyChar.removeEventListener('characteristicvaluechanged', handleTelemetryPacket);
-      }
-      notifyChar = char;
-      notifyChar.addEventListener('characteristicvaluechanged', handleTelemetryPacket);
-
-      await notifyChar.startNotifications();
-      await requestKeepAwake();
-      lastTick = Date.now();
-      el('connectBtn').innerText = 'Connected';
-      el('status').innerText = `Connected for ${selectedRider}—pedal steadily!`;
-
-      setTimeout(() => {
-        if (!gotNotifyEvent) {
-          el('status').innerText = 'Notifications silent—using read polling while pedaling...';
-          startReadFallback(notifyChar);
-        }
-      }, 2000);
-    }
-
-    async function attemptAutoReconnect() {
-      stopPolling();
-      if (manualDisconnect || reconnecting || !bleDevice) return;
-      reconnecting = true;
-      lastTick = null;
-      el('connectBtn').innerText = 'Reconnecting...';
-      el('status').innerText = 'Link dropped—reconnecting automatically (keep pedaling)...';
-
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        if (manualDisconnect) break;
-        try {
-          await sleep(600 * attempt);
-          await subscribeToBike(bleDevice, true);
-          reconnecting = false;
-          return;
-        } catch (_) {}
-      }
-
-      reconnecting = false;
-      el('connectBtn').innerText = 'Reconnect';
-      el('status').innerText = 'Could not auto-reconnect. Pedal and tap Reconnect.';
-    }
-
-    el('connectBtn').addEventListener('click', async () => {
-      try {
-        if (!navigator.bluetooth) {
-          el('status').innerText = 'Web Bluetooth not supported here. Open this page in Bluefy.';
-          return;
-        }
-        manualDisconnect = false;
-        if (!bleDevice) {
-          el('status').innerText = 'Scanning for IC157371...';
-          bleDevice = await navigator.bluetooth.requestDevice({
-            filters: [{ services: [SERVICE_UUID] }]
-          });
-          bleDevice.addEventListener('gattserverdisconnected', () => {
-            attemptAutoReconnect();
-          });
-        }
-        await subscribeToBike(bleDevice, false);
-      } catch (err) {
-        el('status').innerText = 'Error: ' + err.message;
-      }
-    });
-  </script>
-</body>
-</html>
+      <div class="card">
+        <div class="label">RPM</div>
+        <div class="
