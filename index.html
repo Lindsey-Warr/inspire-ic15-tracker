@@ -50,4 +50,316 @@
     <div class="grid">
       <div class="card">
         <div class="label">RPM</div>
-        <div class="
+        <div class="value" id="rpm">0</div>
+      </div>
+      <div class="card">
+        <div class="label">Resistance</div>
+        <div class="value" id="res">0</div>
+      </div>
+      <div class="card">
+        <div class="label">Speed (MPH)</div>
+        <div class="value" id="speed">0.0</div>
+      </div>
+      <div class="card">
+        <div class="label">Watts</div>
+        <div class="value" id="watts">0</div>
+      </div>
+      <div class="card">
+        <div class="label">Distance (MI)</div>
+        <div class="value" id="dist">0.00</div>
+      </div>
+      <div class="card">
+        <div class="label">Time</div>
+        <div class="value" id="time">00:00</div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button class="action" id="connectBtn">Connect</button>
+      <button class="action" id="pauseBtn">Pause</button>
+      <button class="action" id="resetBtn">Reset</button>
+      <button class="action" id="saveBtn">Save to Google Sheets</button>
+    </div>
+
+    <div class="status-box">
+      <div id="status">Ready—start pedaling and tap Connect.</div>
+      <div id="rawHex">Raw packet: --</div>
+    </div>
+  </div>
+
+  <script>
+    const SERVICE_UUID = '7ee7e1fa-6fd8-4cbd-b648-a2cdcfa4e7f4';
+    const CHAR_UUID    = '7ee72ad1-6fd8-4cbd-b648-a2cdcfa4e7f4';
+    const SHEETS_WEBHOOK_URL = 'https://script.google.com/macros/s/AKfycbwl2w-n82RsV-7TrwWdDpCWo0enGc477cxJ57VKP3cVaPauH_xqO90ZTf0sTRUDnaXp/exec';
+
+    let selectedRider = localStorage.getItem('ic15_rider') || 'Lindsey';
+    let paused = false;
+    let distanceMiles = 0;
+    let elapsedMs = 0;
+    let lastTick = null;
+
+    let activeSamples = 0;
+    let sumRpm = 0;
+    let sumRes = 0;
+    let sumWatts = 0;
+
+    let bleDevice = null;
+    let notifyChar = null;
+    let manualDisconnect = false;
+    let reconnecting = false;
+    let gotNotifyEvent = false;
+    let pollTimer = null;
+
+    const el = (id) => document.getElementById(id);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function syncRiderButtons() {
+      document.querySelectorAll('.rider-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.rider === selectedRider);
+      });
+    }
+
+    document.querySelectorAll('.rider-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedRider = btn.dataset.rider;
+        localStorage.setItem('ic15_rider', selectedRider);
+        syncRiderButtons();
+        el('status').innerText = `Active rider: ${selectedRider}`;
+      });
+    });
+
+    syncRiderButtons();
+
+    async function requestKeepAwake() {
+      try {
+        if ('wakeLock' in navigator) await navigator.wakeLock.request('screen');
+      } catch (_) {}
+    }
+
+    el('pauseBtn').addEventListener('click', () => {
+      paused = !paused;
+      lastTick = Date.now();
+      el('pauseBtn').innerText = paused ? 'Resume' : 'Pause';
+    });
+
+    el('resetBtn').addEventListener('click', () => {
+      distanceMiles = 0;
+      elapsedMs = 0;
+      activeSamples = 0;
+      sumRpm = 0;
+      sumRes = 0;
+      sumWatts = 0;
+      lastTick = Date.now();
+      el('dist').innerText = '0.00';
+      el('time').innerText = '00:00';
+      el('status').innerText = 'Workout metrics reset.';
+    });
+
+    el('saveBtn').addEventListener('click', async () => {
+      const durationMin = +(elapsedMs / 60000).toFixed(1);
+      if (durationMin <= 0) {
+        el('status').innerText = 'Nothing to save yet—pedal first!';
+        return;
+      }
+
+      const avgRpm = activeSamples ? Math.round(sumRpm / activeSamples) : 0;
+      const avgResistance = activeSamples ? +(sumRes / activeSamples).toFixed(1) : 0;
+      const avgWatts = activeSamples ? Math.round(sumWatts / activeSamples) : 0;
+      const avgSpeedMph = durationMin > 0 ? +(distanceMiles / (durationMin / 60)).toFixed(1) : 0;
+      const calories = Math.round((avgWatts * (elapsedMs / 1000)) / 1000);
+
+      const payload = {
+        rider: selectedRider,
+        date: new Date().toLocaleString(),
+        durationMin,
+        distanceMi: +distanceMiles.toFixed(2),
+        avgSpeedMph,
+        avgRpm,
+        avgResistance,
+        avgWatts,
+        calories
+      };
+
+      const history = JSON.parse(localStorage.getItem('ic15_workouts') || '[]');
+      history.push(payload);
+      localStorage.setItem('ic15_workouts', JSON.stringify(history));
+
+      try {
+        el('status').innerText = `Saving ${selectedRider}'s ride to Google Sheets...`;
+        await fetch(SHEETS_WEBHOOK_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify(payload)
+        });
+        el('status').innerText = `Saved for ${selectedRider}: ${durationMin} min, ${payload.distanceMi} mi`;
+      } catch (err) {
+        el('status').innerText = 'Saved locally, but Sheets sync failed: ' + err.message;
+      }
+    });
+
+    function processPacketView(view) {
+      if (!view) {
+        el('rawHex').innerText = 'Raw packet: null DataView';
+        return;
+      }
+      if (view.byteLength === 0) {
+        el('rawHex').innerText = 'Raw packet: empty (0 bytes)';
+        return;
+      }
+
+      const hex = [];
+      for (let i = 0; i < view.byteLength; i++) {
+        hex.push(view.getUint8(i).toString(16).padStart(2, '0').toUpperCase());
+      }
+      el('rawHex').innerText = 'Raw packet: ' + hex.join(' ');
+
+      if (view.byteLength < 7) return;
+
+      const rpm = view.getUint16(2, false);
+      const resistance = view.getUint8(6);
+
+      const speedMph = rpm > 0 ? (rpm * 0.22) + (resistance * 0.15) : 0;
+      const watts = rpm > 0 ? Math.round((rpm * 1.1) + (resistance * resistance * 0.45)) : 0;
+
+      const now = Date.now();
+      if (!paused && lastTick !== null) {
+        const dtMs = now - lastTick;
+        elapsedMs += dtMs;
+        distanceMiles += speedMph * (dtMs / 3600000);
+        if (rpm > 0) {
+          activeSamples++;
+          sumRpm += rpm;
+          sumRes += resistance;
+          sumWatts += watts;
+        }
+      }
+      lastTick = now;
+
+      const totalSec = Math.floor(elapsedMs / 1000);
+      const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+      const secs = String(totalSec % 60).padStart(2, '0');
+
+      el('rpm').innerText = rpm;
+      el('res').innerText = resistance;
+      el('speed').innerText = speedMph.toFixed(1);
+      el('dist').innerText = distanceMiles.toFixed(2);
+      el('watts').innerText = watts;
+      el('time').innerText = `${mins}:${secs}`;
+    }
+
+    function handleTelemetryPacket(event) {
+      gotNotifyEvent = true;
+      stopPolling();
+      processPacketView(event.target.value);
+    }
+
+    function startReadFallback(char) {
+      stopPolling();
+      let pollCount = 0;
+      pollTimer = setInterval(async () => {
+        if (gotNotifyEvent) return;
+        if (!bleDevice || !bleDevice.gatt || !bleDevice.gatt.connected) {
+          el('status').innerText = 'Read poll stopped: gatt.connected is false';
+          stopPolling();
+          return;
+        }
+        pollCount++;
+        try {
+          const val = await char.readValue();
+          el('status').innerText = `Read poll #${pollCount} ok (${val.byteLength} bytes)`;
+          processPacketView(val);
+        } catch (err) {
+          el('status').innerText = `Read poll #${pollCount} error: ${err.message}`;
+        }
+      }, 500);
+    }
+
+    async function subscribeToBike(device, isAutoReconnect = false) {
+      stopPolling();
+      gotNotifyEvent = false;
+      el('status').innerText = isAutoReconnect
+        ? `Reconnecting GATT to ${device.name || 'IC157371'}...`
+        : `Connecting GATT to ${device.name || 'IC157371'}...`;
+
+      const server = await device.gatt.connect();
+      await sleep(500);
+
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      const char = await service.getCharacteristic(CHAR_UUID);
+      await sleep(300);
+
+      if (notifyChar) {
+        notifyChar.removeEventListener('characteristicvaluechanged', handleTelemetryPacket);
+      }
+      notifyChar = char;
+      notifyChar.addEventListener('characteristicvaluechanged', handleTelemetryPacket);
+
+      await notifyChar.startNotifications();
+      await requestKeepAwake();
+      lastTick = Date.now();
+      el('connectBtn').innerText = 'Connected';
+      el('status').innerText = `Connected for ${selectedRider}—pedal steadily!`;
+
+      setTimeout(() => {
+        if (!gotNotifyEvent) {
+          el('status').innerText = 'Notifications silent—using read polling while pedaling...';
+          startReadFallback(notifyChar);
+        }
+      }, 2000);
+    }
+
+    async function attemptAutoReconnect() {
+      stopPolling();
+      if (manualDisconnect || reconnecting || !bleDevice) return;
+      reconnecting = true;
+      lastTick = null;
+      el('connectBtn').innerText = 'Reconnecting...';
+      el('status').innerText = 'Link dropped—reconnecting automatically (keep pedaling)...';
+
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        if (manualDisconnect) break;
+        try {
+          await sleep(600 * attempt);
+          await subscribeToBike(bleDevice, true);
+          reconnecting = false;
+          return;
+        } catch (_) {}
+      }
+
+      reconnecting = false;
+      el('connectBtn').innerText = 'Reconnect';
+      el('status').innerText = 'Could not auto-reconnect. Pedal and tap Reconnect.';
+    }
+
+    el('connectBtn').addEventListener('click', async () => {
+      try {
+        if (!navigator.bluetooth) {
+          el('status').innerText = 'Web Bluetooth not supported here. Use Bluefy on iOS or Chrome on Mac.';
+          return;
+        }
+        manualDisconnect = false;
+        if (!bleDevice) {
+          el('status').innerText = 'Scanning for IC157371...';
+          bleDevice = await navigator.bluetooth.requestDevice({
+            filters: [{ services: [SERVICE_UUID] }]
+          });
+          bleDevice.addEventListener('gattserverdisconnected', () => {
+            attemptAutoReconnect();
+          });
+        }
+        await subscribeToBike(bleDevice, false);
+      } catch (err) {
+        el('status').innerText = 'Error: ' + err.message;
+      }
+    });
+  </script>
+</body>
+</html>
